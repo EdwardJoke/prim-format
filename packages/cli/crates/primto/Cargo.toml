@@ -1,0 +1,10 @@
+[package]
+name = "primto"
+version = "0.1.0"
+edition = "2024"
+description = "Tran prim into other data formats like json"
+license = "Apache-2.0"
+
+[dependencies]
+toprim = { version = "0.1.0" }
+serde_json = { version = "1", features = ["preserve_order"] }

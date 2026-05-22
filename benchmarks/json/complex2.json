@@ -1,0 +1,56 @@
+{
+  "project": "primto",
+  "description": "A format converter between JSON and Prim.\nSupports bidirectional conversion.",
+  "authors": [
+    {"name": "Alice", "email": "alice@prim.dev", "role": "lead"},
+    {"name": "Bob", "email": "bob@prim.dev", "role": "core"},
+    {"name": "Carol", "email": "carol@prim.dev", "role": "docs"}
+  ],
+  "keywords": ["prim", "json", "converter", "cli"],
+  "stats": {
+    "commits": 142,
+    "contributors": 3,
+    "coveragePct": 87.5,
+    "lines": {
+      "rust": 480,
+      "json": 120,
+      "markdown": 85
+    },
+    "releases": [
+      {"version": "0.1.0", "date": "2026-05-01", "breaking": false},
+      {"version": "0.2.0", "date": "2026-05-10", "breaking": true},
+      {"version": "0.3.0", "date": "2026-05-20", "breaking": false}
+    ]
+  },
+  "config": {
+    "parser": {
+      "strict": true,
+      "maxDepth": 32,
+      "allowTrailingCommas": false
+    },
+    "writer": {
+      "indent": 2,
+      "sortKeys": false
+    }
+  },
+  "changelog": [
+    {
+      "version": "0.3.0",
+      "date": "2026-05-20",
+      "changes": [
+        "Add bidirectional conversion",
+        "Support block strings with special chars: 'quotes' and newlines",
+        "Fix null handling in arrays"
+      ]
+    },
+    {
+      "version": "0.2.0",
+      "date": "2026-05-10",
+      "changes": [
+        "Breaking: rename --output to --out",
+        "Add format auto-detection",
+        "Display conversion indicator"
+      ]
+    }
+  ]
+}

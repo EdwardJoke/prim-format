@@ -1,0 +1,71 @@
+app(
+ name'prim
+ version'1.0.0
+ debug?false
+ port#8080
+ cache_ttl#3.14
+ maintainer_
+)
+database(
+ host'localhost
+ port#5432
+ name'primdb
+ pool(
+  min#2
+  max#10
+  timeout_ms#30000
+ )
+ replicas(
+  host'replica1.internal
+  port#5432
+  priority#1
+ )
+ replicas(
+  host'replica2.internal
+  port#5432
+  priority#2
+ )
+)
+features(
+ auth(
+  enabled?true
+  providers+github
+  providers+google
+  providers+email
+  session_timeout#3600
+ )
+ logging(
+  level'info
+  format'json
+  outputs+stdout
+  outputs+file
+  rotate(
+   max_size_mb#100
+   max_files#7
+   compress?true
+  )
+ )
+ metrics(
+  enabled?true
+  path'/metrics
+  tags(
+   env'production
+   region'us-east-1
+  )
+ )
+)
+cors(
+ origins+https://app.example.com
+ origins+https://admin.example.com
+ methods+GET
+ methods+POST
+ methods+PUT
+ methods+DELETE
+ headers+Authorization
+ headers+Content-Type
+ headers+X-Request-Id
+ max_age_sec#86400
+ credentials?true
+)
+empty_config(
+)

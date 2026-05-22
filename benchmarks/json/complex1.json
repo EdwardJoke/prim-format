@@ -1,0 +1,59 @@
+{
+  "app": {
+    "name": "prim",
+    "version": "1.0.0",
+    "debug": false,
+    "port": 8080,
+    "cacheTtl": 3.14,
+    "maintainer": null
+  },
+  "database": {
+    "host": "localhost",
+    "port": 5432,
+    "name": "primdb",
+    "pool": {
+      "min": 2,
+      "max": 10,
+      "timeoutMs": 30000
+    },
+    "replicas": [
+      {"host": "replica1.internal", "port": 5432, "priority": 1},
+      {"host": "replica2.internal", "port": 5432, "priority": 2}
+    ]
+  },
+  "features": {
+    "auth": {
+      "enabled": true,
+      "providers": ["github", "google", "email"],
+      "sessionTimeout": 3600
+    },
+    "logging": {
+      "level": "info",
+      "format": "json",
+      "outputs": ["stdout", "file"],
+      "rotate": {
+        "maxSizeMb": 100,
+        "maxFiles": 7,
+        "compress": true
+      }
+    },
+    "metrics": {
+      "enabled": true,
+      "path": "/metrics",
+      "tags": {
+        "env": "production",
+        "region": "us-east-1"
+      }
+    }
+  },
+  "cors": {
+    "origins": ["https://app.example.com", "https://admin.example.com"],
+    "methods": ["GET", "POST", "PUT", "DELETE"],
+    "headers": ["Authorization", "Content-Type", "X-Request-Id"],
+    "maxAgeSec": 86400,
+    "credentials": true
+  },
+  "emptyConfig": {},
+  "tags": ["rust", "cli", "ai", "converter"],
+  "mixedTypes": [1, "hello", true, null, 3.14]
+}
