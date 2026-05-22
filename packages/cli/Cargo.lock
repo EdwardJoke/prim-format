@@ -168,8 +168,6 @@ dependencies = [
 [[package]]
 name = "primto"
 version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a388129649945e4839bd8caba623b2d240966888b768deaaf0787f7c0fa9a7e"
 dependencies = [
  "serde_json",
  "toprim",
@@ -256,8 +254,6 @@ dependencies = [
 [[package]]
 name = "toprim"
 version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f98537313e3a698dc9e9b164cf2470698517729b2c90414d447e5955dcdc48f"
 dependencies = [
  "serde_json",
 ]

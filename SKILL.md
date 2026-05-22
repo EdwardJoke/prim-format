@@ -1,15 +1,15 @@
 ---
 name: prim-format
-description: Prim format reference — AI-native serialization. Tiny grammar, symbol-heavy, line-based. Convert between JSON/YAML and Prim, generate Prim output, or reason about Prim structure.
+description: Prim format reference — AI-native serialization. Familiar key-value syntax, indentation-based nesting. Convert between JSON and Prim, generate Prim output, or reason about Prim structure.
 ---
 
 # Prim Format
 
-Prim (Primitive Relational Intermediate Map) is an AI-native serialization format optimized for minimum tokens, structural predictability, and low entropy. Grammar fits in ~200 LOC.
+Prim (Primitive Relational Intermediate Map) is an AI-native serialization format. It uses familiar key-value syntax and indentation-based nesting — patterns every LLM already knows. Grammar fits in ~100 LOC.
 
 ## When to Use
 
-- Converting JSON/YAML/XML to a token-efficient format
+- Converting JSON to a token-efficient format
 - Generating structured output for LLM consumption
 - Designing AI-to-AI communication formats
 - Building streaming-friendly serialization
@@ -17,130 +17,104 @@ Prim (Primitive Relational Intermediate Map) is an AI-native serialization forma
 
 ## Encoding
 
-UTF-8. Lines terminated by `\n`. No commas. No quotes around keys. No natural-language keywords.
+UTF-8. Lines terminated by `\n`. No commas between fields. No closing delimiters. No type marker symbols.
 
-## Operators
+## Syntax
 
-| Symbol | Name       | Usage                        |
-|--------|------------|------------------------------|
-| `'`    | string     | `name'edward`                |
-| `#`    | number     | `age#20`                     |
-| `?`    | boolean    | `admin?true`                 |
-| `_`    | null       | `middle_`                    |
-| `:`    | bind       | `host:localhost`             |
-| `>`    | child      | `user>` (ultra-compact form) |
-| `(` `)`| block      | `user( ... )`                |
-| `+`    | append     | `tags+rust`                  |
-| `.`    | path       | `app.db.host:localhost`      |
-| `%`    | binary     | `avatar%iVBORw0...`          |
-| `^`    | enum       | `status^active`              |
-| `<<N`  | raw span   | `msg<<42` ... `>>`           |
-| `@`    | reference  | (reserved)                   |
-| `!`    | assertion  | (reserved)                   |
-| `*`    | repeated   | (reserved)                   |
-| `\|`    | union      | (reserved)                   |
+| Element      | Syntax             | Example                    |
+|--------------|--------------------|----------------------------|
+| string       | bare word or `"…"` | `name: edward`             |
+| number       | bare digits        | `age: 20`                  |
+| boolean      | `true` / `false`   | `admin: true`              |
+| null         | `null`             | `middle: null`             |
+| binary       | `%base64`          | `avatar: %iVBORw0KGgo`     |
+| bind         | `key: value`       | `host: localhost`          |
+| block        | `key:` + indent    | `user:` + 2-space children |
+| list item    | `- value`          | `- rust`                   |
+| inline list  | `[v1, v2, ...]`    | `tags: [rust, cli, ai]`    |
+| heredoc      | `<<EOF` … `EOF`    | `text: <<EOF`              |
 
 ## Conversion Rules
 
 ### JSON → Prim
 
-| JSON type     | Prim output                          |
-|---------------|--------------------------------------|
-| `"string"`    | `key'value`                          |
-| `123`, `3.14` | `key#123`, `key#3.14`                |
-| `true/false`  | `key?true`, `key?false`              |
-| `null`        | `key_`                               |
-| `{}`          | `key(` on open, `)` on close         |
-| `[]` (primitives) | `key+value` per element          |
-| `[]` (objects)| `key(` block per element             |
-| `[]` (empty)  | `key(` then `)` (empty block)        |
+| JSON type       | Prim output                          |
+|-----------------|--------------------------------------|
+| `"string"`      | `key: value` (bare) or `key: "value"`|
+| `123`, `3.14`   | `key: 123`, `key: 3.14`             |
+| `true`/`false`  | `key: true`, `key: false`           |
+| `null`          | `key: null`                          |
+| `{}`            | `key:` on its own line, children at +2 indent |
+| `[]` (scalars)  | `key: [v1, v2]` (inline)            |
+| `[]` (objects)  | repeated `key:` blocks               |
+| `[]` (empty)    | `key:` (empty block)                 |
 
-### Generaing Prim
+### Generating Prim
 
-When asked to output Prim, follow these rules exactly:
+When asked to output Prim, follow these rules:
 
 **Scalars:**
 ```
-name'prim          string — always prefix with '
-age#20             number — prefix with #
-admin?true         boolean — prefix with ?
-middle_            null — standalone underscore
-color^red          enum — prefix with ^
+name: edward        bare string
+city: "New York"    quoted string (contains space)
+age: 20             number
+admin: true         boolean
+middle: null        null
 ```
 
-**Objects → Blocks:**
-Use `(` to open, `)` to close. Indent children by exactly 1 space per level. No trailing commas.
+**Objects → Indented blocks:**
+Use `key:` on its own line, then indent children by exactly 2 spaces per level.
 
 ```
-user(
- name'edward
- age#20
-)
+user:
+  name: edward
+  age: 20
 ```
 
 **Nested objects:**
 ```
-app(
- db(
-  host'localhost
-  port#5432
- )
-)
+app:
+  db:
+    host: localhost
+    port: 5432
 ```
 
-**Arrays of primitives → Append:**
-Repeat the key with `+` for each element. Order is line order.
-
+**Arrays of scalars → Inline or list items:**
 ```
-tags+rust
-tags+cli
-tags+ai
+tags: [rust, cli, ai]
+```
+
+Or use list items:
+```
+tags:
+  - rust
+  - cli
+  - ai
 ```
 
 **Arrays of objects → Repeated blocks:**
 ```
-users(
- name'alice
-)
-users(
- name'bob
-)
+users:
+  name: alice
+  age: 30
+users:
+  name: bob
+  age: 25
 ```
 
-**Mixed blocks and appends:**
+**Mixed blocks and arrays:**
 ```
-user(
- name'edward
- roles+admin
- roles+developer
-)
+user:
+  name: edward
+  roles: [admin, developer]
 ```
 
-**Dot-path flattening:**
-Prefer this for deeply nested scalars:
+**Heredoc for multi-line strings:**
 ```
-app.db.host:localhost
-app.db.port:5432
-```
-
-**Raw spans for strings with special chars:**
-When a string contains `'`, newlines, or operator symbols:
-```
-msg<<42
-this is raw text
-with symbols {}
->>
-```
-
-The number after `<<` is the exact byte length of the raw content. `>>` terminates on its own line.
-
-**Ultra-compact form (no closing tokens):**
-Use `>` for child, rigid 1-space-per-level indentation:
-```
-app>
- name'prim
- db>
-  host'localhost
+description: <<EOF
+A long text with
+multiple lines and "quotes"
+EOF
 ```
 
 ### Prim → JSON
@@ -148,32 +122,31 @@ app>
 When parsing Prim, apply these rules:
 
 1. Split into lines. Skip blank lines.
-2. `key'value` → `"key": "value"` (string)
-3. `key#value` → `"key": <number>` (parse number)
-4. `key?value` → `"key": true/false` (boolean)
-5. `key_` → `"key": null`
-6. `key:value` → `"key": "value"` (untyped, infer as string)
-7. `key(` → open object. Collect all lines until matching `)` as children. Nest recursively.
-8. `key+value` → append value to array `key`. If `key` already has an array, push. If `key` is a block, add to mixed content.
-9. `a.b.c:value` → `{"a": {"b": {"c": "value"}}}`
-10. `key<<N` → read next N bytes as raw string value, expect `>>` terminator.
+2. Track indentation to manage block nesting.
+3. `key: value` → parse value as scalar and insert.
+4. `key:` with nothing after → open object block. Indented lines that follow are children.
+5. `- value` → list item inside the current block.
+6. `[v1, v2]` → inline array.
+7. Repeated keys at same level → promote to array.
+8. `key: <<EOF` → read lines until `EOF` delimiter, join with `\n`.
+9. `"..."` → quoted string. Bare word → string. Bare digits → number. `true`/`false`/`null` → keywords.
 
 ## Indentation Rules
 
-- Inside `(`/`)` blocks: exactly 1 space per nesting level.
-- Ultra-compact `>` form: exactly 1 space per nesting level.
-- No tabs. No significant whitespace outside blocks.
+- Exactly 2 spaces per nesting level.
+- No tabs.
 - Blank lines inside blocks are ignored.
+- A line at lower indentation closes the current block.
 
 ## Edge Cases
 
-- **Empty object**: `key(` followed by `)` on next line.
-- **Empty array**: same as empty object — `key(` then `)`.
-- **Root-level array**: emit `+value` lines without a key.
-- **Root-level scalar**: emit type-marked value without a key.
-- **String contains `'`**: use `<<N` raw span instead of `'` prefix.
+- **Empty object**: `key:` on its own line, no children.
+- **Empty array**: `key:` on its own line (empty block).
+- **String with spaces**: quote it: `city: "New York"`.
+- **String with quotes**: use heredoc.
+- **Multi-line string**: use heredoc `<<EOF`.
 - **Malformed line**: skip it; continue parsing next line.
-- **Unclosed block at EOF**: treat all remaining lines as children.
+- **Unclosed block at EOF**: treat all remaining indented lines as children.
 
 ## Canonical Example
 
@@ -194,27 +167,24 @@ Input JSON:
 
 Output Prim:
 ```
-app(
- name'prim
- version#1
- config(
-  debug?false
-  port#8080
- )
-)
-features+streaming
-features+compact
-features+ai-native
+app:
+  name: prim
+  version: 1
+  config:
+    debug: false
+    port: 8080
+features: [streaming, compact, ai-native]
 ```
 
 ## Anti-Patterns
 
 Never emit these:
-- `"key": "value"` — quotes are token waste
-- `{ ... }` — use `( ... )` blocks
-- `key: true` — use `key?true`
-- `key: null` — use `key_`
+- `key'value` or `key#123` — old v1 type markers, not used in v2
+- `key?true` or `key_` — old v1 boolean/null markers
+- `key(` / `)` — old v1 block delimiters
+- `key+value` — old v1 append operator
+- `"key": "value"` — quotes around keys
+- `{ ... }` — JSON-style braces
 - Commas between fields
 - Closing tags like `</name>`
-- Natural-language keywords like `object`, `array`, `begin`, `end`
-- Backslash escaping like `\"` or `\\` — use raw spans instead
+- Backslash escaping like `\"` or `\\` — use heredoc instead

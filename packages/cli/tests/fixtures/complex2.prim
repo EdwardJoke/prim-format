@@ -1,75 +1,54 @@
-project'primto
-description<<76
+project: primto
+description: <<EOF
 A format converter between JSON and Prim.
 Supports bidirectional conversion.
->>
-authors(
- name'Alice
- email'alice@prim.dev
- role'lead
-)
-authors(
- name'Bob
- email'bob@prim.dev
- role'core
-)
-authors(
- name'Carol
- email'carol@prim.dev
- role'docs
-)
-keywords+prim
-keywords+json
-keywords+converter
-keywords+cli
-stats(
- commits#142
- contributors#3
- coverage_pct#87.5
- lines(
-  rust#480
-  json#120
-  markdown#85
- )
- releases(
-  version'0.1.0
-  date'2026-05-01
-  breaking?false
- )
- releases(
-  version'0.2.0
-  date'2026-05-10
-  breaking?true
- )
- releases(
-  version'0.3.0
-  date'2026-05-20
-  breaking?false
- )
-)
-config(
- parser(
-  strict?true
-  max_depth#32
-  allow_trailing_commas?false
- )
- writer(
-  indent#2
-  sort_keys?false
- )
-)
-changelog(
- version'0.3.0
- date'2026-05-20
- changes+Add bidirectional conversion
- changes+Support block strings with special chars: 'quotes' and
-newlines
- changes+Fix null handling in arrays
-)
-changelog(
- version'0.2.0
- date'2026-05-10
- changes+Breaking: rename --output to --out
- changes+Add format auto-detection
- changes+Display conversion indicator
-)
+EOF
+authors:
+  name: Alice
+  email: alice@prim.dev
+  role: lead
+authors:
+  name: Bob
+  email: bob@prim.dev
+  role: core
+authors:
+  name: Carol
+  email: carol@prim.dev
+  role: docs
+keywords: [prim, json, converter, cli]
+stats:
+  commits: 142
+  contributors: 3
+  coveragePct: 87.5
+  lines:
+    rust: 480
+    json: 120
+    markdown: 85
+  releases:
+    version: 0.1.0
+    date: 2026-05-01
+    breaking: false
+  releases:
+    version: 0.2.0
+    date: 2026-05-10
+    breaking: true
+  releases:
+    version: 0.3.0
+    date: 2026-05-20
+    breaking: false
+config:
+  parser:
+    strict: true
+    maxDepth: 32
+    allowTrailingCommas: false
+  writer:
+    indent: 2
+    sortKeys: false
+changelog:
+  version: 0.3.0
+  date: 2026-05-20
+  changes: ["Add bidirectional conversion", "Support block strings with special chars: 'quotes' and newlines", "Fix null handling in arrays"]
+changelog:
+  version: 0.2.0
+  date: 2026-05-10
+  changes: ["Breaking: rename --output to --out", "Add format auto-detection", "Display conversion indicator"]

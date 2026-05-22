@@ -74,6 +74,10 @@ pub fn convert(input: &str, from: Format, to: Format) -> Result<String, Error> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Parser
+// ---------------------------------------------------------------------------
+
 fn parse_prim(input: &str) -> Result<Value, Error> {
     let lines: Vec<&str> = input.lines().collect();
     let mut root = Map::new();
@@ -82,6 +86,8 @@ fn parse_prim(input: &str) -> Result<Value, Error> {
 
     while i < lines.len() {
         let line = lines[i];
+
+        // Skip blank lines
         if line.trim().is_empty() {
             i += 1;
             continue;
@@ -90,46 +96,57 @@ fn parse_prim(input: &str) -> Result<Value, Error> {
         let indent = count_indent(line);
         let trimmed = &line[indent..];
 
-        // Skip block-string closers (consumed by parse_line)
-        if trimmed == ">>" {
+        // Heredoc end marker — already consumed, skip
+        if is_heredoc_end(trimmed) {
             i += 1;
             continue;
         }
 
-        // Close marker: finalize the container at this indent
-        if trimmed == ")" {
-            while stack.len() > 1 && stack.last().unwrap().0 >= indent {
-                let (_, key, val) = stack.pop().unwrap();
-                insert_into(container_of_stack_top(&mut stack), &key, val);
-            }
-            if let Some((_, key, val)) = stack.pop() {
-                insert_into_parent_or_root(&mut stack, &mut root, &key, val);
-            }
-            i += 1;
-            continue;
-        }
-
-        // Pop deeper containers before processing new line
+        // Pop completed containers
         while stack.len() > 1 && stack.last().unwrap().0 >= indent {
             let (_, key, val) = stack.pop().unwrap();
-            insert_into(container_of_stack_top(&mut stack), &key, val);
+            insert_into_stack_top(&mut stack, &key, val);
+        }
+        // Pop last container if it matches indent
+        if stack.len() == 1 && stack.last().unwrap().0 >= indent {
+            let (_, key, val) = stack.pop().unwrap();
+            insert_into_root(&mut root, &key, val);
         }
 
-        let (key, value, extra) = parse_line(trimmed, &lines, i)?;
-        i += extra;
+        // Dispatch line type
+        if let Some(rest) = trimmed.strip_prefix("- ") {
+            // List item
+            let value = parse_value(rest, &lines, &mut i)?;
+            push_to_current_array(&mut stack, value)?;
+        } else if let Some(colon) = trimmed.find(':') {
+            let key = trimmed[..colon].trim().to_string();
+            let rest = trimmed[colon + 1..].trim();
 
-        if is_container(&value) {
-            stack.push((indent, key, value));
+            if rest.is_empty() {
+                // Block open
+                stack.push((indent, key, Value::Object(Map::new())));
+            } else if rest.starts_with("<<") {
+                // Heredoc
+                let delim = &rest[2..];
+                let (content, consumed) = read_heredoc(&lines, i, delim)?;
+                let value = Value::String(content);
+                insert_into_parent(&mut stack, &mut root, &key, value);
+                i += consumed;
+            } else {
+                // Key-value
+                let value = parse_value(rest, &lines, &mut i)?;
+                insert_into_parent(&mut stack, &mut root, &key, value);
+            }
         } else {
-            insert_into_parent_or_root(&mut stack, &mut root, &key, value);
+            return Err(Error::Parse(format!("unrecognized line: {trimmed}")));
         }
 
         i += 1;
     }
 
-    // Pop all remaining from stack into root
+    // Pop remaining stack, nesting into parents
     while let Some((_, key, val)) = stack.pop() {
-        insert_into_parent_or_root(&mut stack, &mut root, &key, val);
+        insert_into_parent(&mut stack, &mut root, &key, val);
     }
 
     Ok(Value::Object(root))
@@ -139,13 +156,145 @@ fn count_indent(line: &str) -> usize {
     line.chars().take_while(|c| *c == ' ').count()
 }
 
-fn container_of_stack_top<'a>(
-    stack: &'a mut Vec<(usize, String, Value)>,
-) -> &'a mut Value {
-    &mut stack.last_mut().unwrap().2
+fn is_heredoc_end(trimmed: &str) -> bool {
+    !trimmed.is_empty()
+        && !trimmed.starts_with("- ")
+        && !trimmed.starts_with('"')
+        && !trimmed.contains(':')
+        && trimmed.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
 }
 
-fn insert_into_parent_or_root(
+fn read_heredoc(
+    lines: &[&str],
+    line_num: usize,
+    delim: &str,
+) -> Result<(String, usize), Error> {
+    let mut content = String::new();
+    let mut consumed = 0;
+
+    for j in line_num + 1..lines.len() {
+        consumed += 1;
+        let candidate = lines[j].trim();
+        if candidate == delim {
+            return Ok((content, consumed));
+        }
+        if !content.is_empty() {
+            content.push('\n');
+        }
+        content.push_str(lines[j]);
+    }
+
+    Err(Error::Parse(format!(
+        "unclosed heredoc, expected delimiter: {delim}"
+    )))
+}
+
+fn parse_value<'a>(
+    raw: &'a str,
+    _lines: &[&'a str],
+    _line_num: &mut usize,
+) -> Result<Value, Error> {
+    let trimmed = raw.trim();
+
+    if trimmed.is_empty() {
+        return Ok(Value::Null);
+    }
+
+    // Quoted string
+    if trimmed.starts_with('"') {
+        return parse_quoted_string(trimmed);
+    }
+
+    // Inline array
+    if trimmed.starts_with('[') {
+        return parse_inline_array(trimmed);
+    }
+
+    // Keywords
+    match trimmed {
+        "null" => return Ok(Value::Null),
+        "true" => return Ok(Value::Bool(true)),
+        "false" => return Ok(Value::Bool(false)),
+        _ => {}
+    }
+
+    // Binary
+    if trimmed.starts_with('%') {
+        return Ok(Value::String(trimmed.to_string()));
+    }
+
+    // Number
+    if let Ok(n) = parse_number(trimmed) {
+        return Ok(Value::Number(n));
+    }
+
+    // Bare string
+    Ok(Value::String(trimmed.to_string()))
+}
+
+fn parse_quoted_string(s: &str) -> Result<Value, Error> {
+    if s.len() < 2 || !s.ends_with('"') {
+        return Err(Error::Parse(format!("unclosed quoted string: {s}")));
+    }
+    Ok(Value::String(s[1..s.len() - 1].to_string()))
+}
+
+fn parse_inline_array(s: &str) -> Result<Value, Error> {
+    if s.len() < 2 || !s.ends_with(']') {
+        return Err(Error::Parse(format!("unclosed inline array: {s}")));
+    }
+    let inner = &s[1..s.len() - 1];
+    if inner.trim().is_empty() {
+        return Ok(Value::Array(Vec::new()));
+    }
+    let items = split_array_items(inner);
+    let mut arr = Vec::with_capacity(items.len());
+    for item in &items {
+        let val = parse_value(item, &[], &mut 0)?;
+        arr.push(val);
+    }
+    Ok(Value::Array(arr))
+}
+
+fn split_array_items(s: &str) -> Vec<String> {
+    let mut items = Vec::new();
+    let mut start = 0;
+    let mut in_quote = false;
+
+    for (i, c) in s.char_indices() {
+        match c {
+            '"' => in_quote = !in_quote,
+            ',' if !in_quote => {
+                items.push(s[start..i].trim().to_string());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    let last = s[start..].trim().to_string();
+    if !last.is_empty() {
+        items.push(last);
+    }
+    items
+}
+
+fn parse_number(s: &str) -> Result<serde_json::Number, Error> {
+    if let Ok(i) = s.parse::<i64>() {
+        return Ok(i.into());
+    }
+    if let Ok(f) = s.parse::<f64>() {
+        if let Some(n) = serde_json::Number::from_f64(f) {
+            return Ok(n);
+        }
+    }
+    Err(Error::Parse(format!("invalid number: {s}")))
+}
+
+// ---------------------------------------------------------------------------
+// Stack / tree helpers
+// ---------------------------------------------------------------------------
+
+fn insert_into_parent(
     stack: &mut Vec<(usize, String, Value)>,
     root: &mut Map<String, Value>,
     key: &str,
@@ -164,6 +313,16 @@ fn insert_into_root(root: &mut Map<String, Value>, key: &str, value: Value) {
         None => {
             root.insert(key.to_string(), value);
         }
+    }
+}
+
+fn insert_into_stack_top(
+    stack: &mut Vec<(usize, String, Value)>,
+    key: &str,
+    value: Value,
+) {
+    if let Some(parent) = stack.last_mut() {
+        insert_into(&mut parent.2, key, value);
     }
 }
 
@@ -199,137 +358,36 @@ fn promote_and_push(existing: &mut Value, new: Value) {
     }
 }
 
-fn is_container(value: &Value) -> bool {
-    matches!(value, Value::Object(_) | Value::Array(_))
-}
-
-/// Parse a line (without indentation) into a (key, value, extra_lines_consumed) tuple.
-fn parse_line<'a>(
-    line: &'a str,
-    lines: &[&'a str],
-    line_num: usize,
-) -> Result<(String, Value, usize), Error> {
-    // Find the first marker character
-    let marker_pos = find_marker(line)?;
-    let key = &line[..marker_pos];
-    let tail = &line[marker_pos..];
-
-    match tail.as_bytes()[0] {
-        b'\'' => {
-            let value = tail[1..].to_string();
-            Ok((key.to_string(), Value::String(value), 0))
-        }
-        b'<' => {
-            // Block string: <<N
-            let len_str = &tail[2..];
-            let len: usize = len_str
-                .parse()
-                .map_err(|_| Error::Parse(format!("invalid block string length: {len_str}")))?;
-            let (content, extra) = read_block_content(lines, line_num, len);
-            Ok((key.to_string(), Value::String(content), extra))
-        }
-        b'?' => {
-            let b: bool = tail[1..]
-                .parse()
-                .map_err(|_| Error::Parse(format!("invalid boolean: {}", &tail[1..])))?;
-            Ok((key.to_string(), Value::Bool(b), 0))
-        }
-        b'#' => {
-            let n = parse_number(&tail[1..])?;
-            Ok((key.to_string(), Value::Number(n), 0))
-        }
-        b'_' => Ok((key.to_string(), Value::Null, 0)),
-        b'(' => {
-            let obj = Value::Object(Map::new());
-            Ok((key.to_string(), obj, 0))
-        }
-        b'+' => {
-            let value = parse_scalar(&tail[1..])?;
-            Ok((key.to_string(), value, 0))
-        }
-        _ => Err(Error::Parse(format!(
-            "unknown marker in line: {line}"
-        ))),
-    }
-}
-
-fn find_marker(line: &str) -> Result<usize, Error> {
-    let bytes = line.as_bytes();
-    for (i, &b) in bytes.iter().enumerate() {
-        match b {
-            b'\'' | b'?' | b'#' | b'_' | b'(' | b'+' => return Ok(i),
-            b'<' if i + 1 < bytes.len() && bytes[i + 1] == b'<' => return Ok(i),
-            _ => {}
-        }
-    }
-    Err(Error::Parse(format!("no marker found in line: {line}")))
-}
-
-fn read_block_content(lines: &[&str], line_num: usize, len: usize) -> (String, usize) {
-    let mut content = String::new();
-    let mut bytes_read = 0;
-    let mut extra = 0;
-
-    while bytes_read < len && line_num + 1 + extra < lines.len() {
-        if bytes_read > 0 {
-            content.push('\n');
-            bytes_read += 1;
-        }
-
-        let next = lines[line_num + 1 + extra];
-        let remaining = len - bytes_read;
-        if next.len() <= remaining {
-            content.push_str(next);
-            bytes_read += next.len();
-            extra += 1;
-        } else {
-            content.push_str(&next[..remaining]);
-            bytes_read = len;
-            extra += 1;
-        }
-    }
-
-    // Skip the >> terminator line if present
-    if line_num + 1 + extra < lines.len() && lines[line_num + 1 + extra].trim() == ">>" {
-        extra += 1;
-    }
-
-    (content, extra)
-}
-
-fn parse_number(s: &str) -> Result<serde_json::Number, Error> {
-    if let Ok(i) = s.parse::<i64>() {
-        return Ok(i.into());
-    }
-    if let Ok(f) = s.parse::<f64>() {
-        if let Some(n) = serde_json::Number::from_f64(f) {
-            return Ok(n);
-        }
-    }
-    Err(Error::Parse(format!("invalid number: {s}")))
-}
-
-fn parse_scalar(s: &str) -> Result<Value, Error> {
-    match s {
-        "_" => Ok(Value::Null),
-        "?true" => Ok(Value::Bool(true)),
-        "?false" => Ok(Value::Bool(false)),
-        _ => {
-            if s.starts_with('?') {
-                let b: bool = s[1..]
-                    .parse()
-                    .map_err(|_| Error::Parse(format!("invalid boolean in scalar: {s}")))?;
-                return Ok(Value::Bool(b));
+fn push_to_current_array(
+    stack: &mut Vec<(usize, String, Value)>,
+    value: Value,
+) -> Result<(), Error> {
+    match stack.last_mut() {
+        Some((_, _, container)) => match container {
+            Value::Object(map) if map.is_empty() => {
+                *container = Value::Array(vec![value]);
             }
-            if s.starts_with('#') {
-                let n = parse_number(&s[1..])?;
-                return Ok(Value::Number(n));
+            Value::Array(arr) => {
+                arr.push(value);
             }
-            // Default: treat as string
-            Ok(Value::String(s.to_string()))
+            _ => {
+                return Err(Error::Parse(
+                    "list item in non-empty object block".to_string(),
+                ));
+            }
+        },
+        None => {
+            return Err(Error::Parse(
+                "list item without parent block".to_string(),
+            ));
         }
     }
+    Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
@@ -337,7 +395,7 @@ mod tests {
 
     #[test]
     fn simple_object() {
-        let prim = "name'prim\nversion#1\n";
+        let prim = "name: prim\nversion: 1\n";
         let json = prim_to_json(prim).unwrap();
         let v: Value = serde_json::from_str(&json).unwrap();
         assert_eq!(v["name"], "prim");
@@ -346,26 +404,39 @@ mod tests {
 
     #[test]
     fn nested_object() {
-        let prim = "app(\n name'prim\n)\n";
+        let prim = "app:\n  name: prim\n";
         let json = prim_to_json(prim).unwrap();
         let v: Value = serde_json::from_str(&json).unwrap();
         assert_eq!(v["app"]["name"], "prim");
     }
 
     #[test]
-    fn array_of_primitives() {
-        let prim = "tags+rust\ntags+cli\ntags+ai\n";
+    fn inline_array() {
+        let prim = "tags: [rust, cli, ai]\n";
         let json = prim_to_json(prim).unwrap();
         let v: Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(v["tags"].as_array().unwrap().len(), 3);
-        assert_eq!(v["tags"][0], "rust");
-        assert_eq!(v["tags"][1], "cli");
-        assert_eq!(v["tags"][2], "ai");
+        let arr = v["tags"].as_array().unwrap();
+        assert_eq!(arr.len(), 3);
+        assert_eq!(arr[0], "rust");
+        assert_eq!(arr[1], "cli");
+        assert_eq!(arr[2], "ai");
+    }
+
+    #[test]
+    fn list_items() {
+        let prim = "tags:\n  - rust\n  - cli\n  - ai\n";
+        let json = prim_to_json(prim).unwrap();
+        let v: Value = serde_json::from_str(&json).unwrap();
+        let arr = v["tags"].as_array().unwrap();
+        assert_eq!(arr.len(), 3);
+        assert_eq!(arr[0], "rust");
+        assert_eq!(arr[1], "cli");
+        assert_eq!(arr[2], "ai");
     }
 
     #[test]
     fn boolean_and_null() {
-        let prim = "admin?true\nmiddle_\n";
+        let prim = "admin: true\nmiddle: null\n";
         let json = prim_to_json(prim).unwrap();
         let v: Value = serde_json::from_str(&json).unwrap();
         assert_eq!(v["admin"], true);
@@ -374,17 +445,15 @@ mod tests {
 
     #[test]
     fn empty_object() {
-        let prim = "empty(\n)\n";
+        let prim = "empty:\n";
         let json = prim_to_json(prim).unwrap();
         let v: Value = serde_json::from_str(&json).unwrap();
         assert!(v["empty"].as_object().unwrap().is_empty());
     }
 
     #[test]
-    fn empty_container() {
-        // Empty arrays and empty objects are indistinguishable in Prim format.
-        // Both render as `key(\n)`. Parser defaults to empty object.
-        let prim = "items(\n)\n";
+    fn empty_array() {
+        let prim = "items:\n";
         let json = prim_to_json(prim).unwrap();
         let v: Value = serde_json::from_str(&json).unwrap();
         let obj = v["items"].as_object().unwrap();
@@ -392,8 +461,8 @@ mod tests {
     }
 
     #[test]
-    fn mixed_block_and_append() {
-        let prim = "user(\n name'edward\n roles+admin\n roles+dev\n)\n";
+    fn mixed_block_and_array() {
+        let prim = "user:\n  name: edward\n  roles: [admin, dev]\n";
         let json = prim_to_json(prim).unwrap();
         let v: Value = serde_json::from_str(&json).unwrap();
         assert_eq!(v["user"]["name"], "edward");
@@ -403,23 +472,41 @@ mod tests {
 
     #[test]
     fn array_of_objects() {
-        let prim = "users(\n name'alice\n)\nusers(\n name'bob\n)\n";
+        let prim = "users:\n  name: alice\n  age: 30\nusers:\n  name: bob\n  age: 25\n";
         let json = prim_to_json(prim).unwrap();
         let v: Value = serde_json::from_str(&json).unwrap();
         let arr = v["users"].as_array().unwrap();
         assert_eq!(arr.len(), 2);
         assert_eq!(arr[0]["name"], "alice");
+        assert_eq!(arr[0]["age"], 30);
         assert_eq!(arr[1]["name"], "bob");
+        assert_eq!(arr[1]["age"], 25);
     }
 
     #[test]
     fn number_types() {
-        let prim = "int#42\nfloat#3.14\nneg#-5\n";
+        let prim = "int: 42\nfloat: 3.14\nneg: -5\n";
         let json = prim_to_json(prim).unwrap();
         let v: Value = serde_json::from_str(&json).unwrap();
         assert_eq!(v["int"], 42);
         assert_eq!(v["float"], 3.14);
         assert_eq!(v["neg"], -5);
+    }
+
+    #[test]
+    fn quoted_string() {
+        let prim = "city: \"New York\"\n";
+        let json = prim_to_json(prim).unwrap();
+        let v: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["city"], "New York");
+    }
+
+    #[test]
+    fn heredoc_string() {
+        let prim = "text: <<EOF\nhello\nworld\nEOF\n";
+        let json = prim_to_json(prim).unwrap();
+        let v: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["text"], "hello\nworld");
     }
 
     #[test]
@@ -434,7 +521,8 @@ mod tests {
 
     #[test]
     fn roundtrip_nested() {
-        let json_input = r#"{"app":{"name":"prim","config":{"debug":true,"port":8080}}}"#;
+        let json_input =
+            r#"{"app":{"name":"prim","config":{"debug":true,"port":8080}}}"#;
         let prim = json_to_prim(json_input).unwrap();
         let json_output = prim_to_json(&prim).unwrap();
         let v1: Value = serde_json::from_str(json_input).unwrap();
@@ -444,7 +532,18 @@ mod tests {
 
     #[test]
     fn roundtrip_array_of_objects() {
-        let json_input = r#"{"users":[{"name":"alice","age":30},{"name":"bob","age":25}]}"#;
+        let json_input =
+            r#"{"users":[{"name":"alice","age":30},{"name":"bob","age":25}]}"#;
+        let prim = json_to_prim(json_input).unwrap();
+        let json_output = prim_to_json(&prim).unwrap();
+        let v1: Value = serde_json::from_str(json_input).unwrap();
+        let v2: Value = serde_json::from_str(&json_output).unwrap();
+        assert_eq!(v1, v2);
+    }
+
+    #[test]
+    fn roundtrip_multiline_string() {
+        let json_input = r#"{"text":"hello\nworld"}"#;
         let prim = json_to_prim(json_input).unwrap();
         let json_output = prim_to_json(&prim).unwrap();
         let v1: Value = serde_json::from_str(json_input).unwrap();
@@ -468,21 +567,5 @@ mod tests {
     fn format_from_path_unknown() {
         let fmt = Format::from_path(Path::new("data.txt"));
         assert!(fmt.is_none());
-    }
-
-    #[test]
-    fn block_string_basic() {
-        let prim = "text<<11\nhello world\n>>\n";
-        let json = prim_to_json(prim).unwrap();
-        let v: Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(v["text"], "hello world");
-    }
-
-    #[test]
-    fn block_string_with_newline() {
-        let prim = "text<<11\nhello\nworld\n>>\n";
-        let json = prim_to_json(prim).unwrap();
-        let v: Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(v["text"], "hello\nworld");
     }
 }

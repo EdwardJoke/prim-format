@@ -1,13 +1,9 @@
 # Prim Specification
 
-Update Date: 26/5/21
-Version:     1.0.0
+Update Date: 26/5/22
+Version:     2.0.0
 
-Prim (Primitive Relational Intermediate Map) is an AI-native serialization format. It optimizes for minimum tokens, maximum structural predictability, low entropy, streaming, partial recovery, and latent compression inside transformer attention.
-
-## Grammar
-
-The grammar is deterministic and fits in ~200 LOC. There is exactly one way to express any structure — no optional syntax, no contextual parsing.
+Prim is an AI-native serialization format. It uses familiar, minimal syntax that both LLMs and humans already understand — key-value pairs and indentation-based nesting. No cryptic symbols, no type markers, no mixed delimiters.
 
 ## Encoding
 
@@ -15,392 +11,170 @@ UTF-8. Lines terminated by `\n`.
 
 ## Structural Rules
 
-### S1 — Line-Based Atomic Units
+### S1 — Line-Based
 
-Every line is independently parseable. A line contains at most one complete relation (key-value binding, block open, block close, or append). Line breaks are structural, not cosmetic.
+Every line is independently parseable. Line breaks are structural, not cosmetic.
 
-```
-name'prim
-age#20
-```
+### S2 — Key-Value Binding
 
-### S2 — No Closing Structures (Standard Form)
-
-Blocks are opened with `(` and closed with `)`. These are the only paired delimiters in the format. There are no closing tags, no `</foo>`, no `}`.
+A line of the form `key: value` binds a value to a key.
 
 ```
-user(
- name'edward
- age#20
-)
+name: edward
+age: 20
+admin: true
 ```
 
-### S3 — Ultra-Compact Form
+### S3 — Blocks via Indentation
 
-As an alternative to `(`/`)` blocks, scope may be defined by rigid indentation with `>` as the child operator. No closing tokens. Indentation must use exactly 1 space per level. Unlike YAML, indentation semantics are rigid and unambiguous.
-
-```
-app>
- name'prim
- version#1
- db>
-  host'localhost
-  port#5432
-```
-
-### S4 — No Commas
-
-Relations are separated by line breaks. Commas do not exist in the grammar.
-
-### S5 — No Quotes Around Keys or Unambiguous Values
-
-Quotes are never required around keys. String values that contain no operator symbols (`:`, `>`, `(`, `)`, `+`, `#`, `?`, `_`, `'`, `.`, `%`, `^`, `@`, `*`, `!`) may omit quotes. Values containing operator symbols must use the string type marker `'`.
+A key followed by `:` with no value on the same line opens a block. The block's children are the following lines indented deeper (2 spaces per level). The block ends when indentation returns to the parent's level or less.
 
 ```
-name'edward           (quoted string value)
-key:value             (bind with simple value)
-city'New York         (quoted — contains space, boundary would be ambiguous)
+app:
+  name: prim
+  version: 1
+  config:
+    debug: false
+    port: 8080
 ```
 
-### S6 — No Natural-Language Keywords
+### S4 — Lists
 
-All structural meaning is carried by symbols. Words like `true`, `false`, `null`, `object`, `begin`, `end` do not exist as keywords. Use type markers instead.
-
-## Operators
-
-### O1 — Bind `:`
-
-Assigns a value to a key. The key is everything before `:`. The value is everything after `:` until end of line.
+List items use `- value`. Lists only appear inside blocks.
 
 ```
-host:localhost
-port:5432
+tags:
+  - rust
+  - cli
+  - ai
 ```
 
-### O2 — Child `>`
-
-Declares that the following indented block is a child of the current key. Used in ultra-compact form.
+Inline lists use `[value, value, ...]`:
 
 ```
-user>
- name'edward
+tags: [rust, cli, ai]
 ```
 
-### O3 — Block Open `(` and Block Close `)`
+### S5 — No Commas Between Fields
 
-Delimit a nested scope in standard form. Everything between `(` and the matching `)` at the same indentation level belongs to the key preceding `(`.
+Relations are separated by line breaks. Commas between key-value pairs do not exist. Commas only appear inside inline lists `[...]`.
 
-```
-user(
- name'edward
-)
-```
+### S6 — Repeated Keys
 
-### O4 — Append `+`
-
-Appends a value to the list identified by the key. Multiple `+` lines with the same key form an ordered array.
+A key appearing multiple times at the same level forms an implicit list.
 
 ```
-tags+rust
-tags+cli
-tags+ai
+tags: rust
+tags: cli
+tags: ai
 ```
 
-Equivalent array in JSON: `["rust", "cli", "ai"]`
-
-### O5 — Path `.`
-
-Joins path segments to express nested structure in a single line. Compresses tree depth into linear form.
+Is equivalent to:
 
 ```
-app.db.host:localhost
-app.db.port:5432
+tags:
+  - rust
+  - cli
+  - ai
 ```
 
-This is equivalent to:
+## Types
+
+Type is determined by value syntax. No type marker symbols.
+
+| Type    | Syntax              | Examples              |
+|---------|---------------------|-----------------------|
+| string  | bare word or `"…"`  | `edward`, `"New York"`|
+| number  | bare digits         | `20`, `3.14`, `-5`    |
+| boolean | `true` / `false`    | `true`                |
+| null    | `null`              | `null`                |
+| binary  | `%base64`           | `%iVBORw0KGgo`        |
+
+### String
+
+Bare words are strings. Values containing spaces or special characters (`:`, `[`, `]`, `,`, `#`, `%`) must be double-quoted.
 
 ```
-app(
- db(
-  host:localhost
-  port:5432
- )
-)
+name: edward
+city: "New York"
+greeting: "hello, world"
 ```
 
-### O6 — Reference `@`
+### Number
 
-References another node by path or identifier. (Reserved; semantics defined by application.)
-
-### O7 — Optional `?`
-
-Marks a key or value as optional. (Reserved; semantics defined by schema layer.)
-
-### O8 — Assertion `!`
-
-Asserts a constraint or invariant. (Reserved; semantics defined by schema layer.)
-
-### O9 — Repeated `*`
-
-Indicates zero or more repetition. (Reserved; semantics defined by schema layer.)
-
-### O10 — Union `|`
-
-Separates alternatives. (Reserved; semantics defined by schema layer.)
-
-## Type Markers
-
-Type is inferred by a suffix symbol on the value. No separate `"type"` field needed.
-
-| Marker | Type    | Example       |
-|--------|---------|---------------|
-| `'`    | string  | `name'edward` |
-| `#`    | number  | `age#20`      |
-| `?`    | boolean | `admin?true`  |
-| `_`    | null    | `middle_`     |
-| `%`    | binary  | `data%...`    |
-| `^`    | enum    | `color^red`   |
-
-### T1 — String `'`
-
-Prefix for string values. Required when the value contains characters that could be interpreted as operators, or when the value would otherwise be ambiguous. Optional for simple alphanumeric values.
+Integer or floating-point. Parsed from bare digits, optional decimal point, optional exponent, optional leading `-`.
 
 ```
-name'edward
-greeting'hello world
-city:London            (simple value, no marker needed)
+age: 20
+pi: 3.14159
+neg: -5
 ```
 
-### T2 — Number `#`
+### Boolean
 
-Prefix for numeric values. The parser must interpret the value as a number.
+The keywords `true` and `false`.
 
-```
-age#20
-pi#3.14159
-neg#-5
-```
+### Null
 
-### T3 — Boolean `?`
+The keyword `null`.
 
-Prefix for boolean-like values. Valid values are context-dependent but typically `true`/`false` or `1`/`0`.
+### Binary
+
+Base64-encoded data prefixed with `%`.
 
 ```
-admin?true
-deleted?false
+avatar: %iVBORw0KGgo...
 ```
 
-### T4 — Null `_`
+## Raw Strings
 
-A standalone `_` as a value represents null/nil/absent.
-
-```
-middle_
-```
-
-### T5 — Binary `%`
-
-Prefix for base64-encoded binary data.
+Multi-line strings use a heredoc-style delimiter.
 
 ```
-avatar%iVBORw0KGgo...
-```
-
-### T6 — Enum `^`
-
-Prefix for enumeration values, distinct from free-form strings.
-
-```
-status^active
-role^admin
-```
-
-## Escaping and Raw Spans
-
-### E1 — No Backslash Escaping
-
-Backslash escaping is not used. It is expensive for LLM tokenization and error-prone.
-
-### E2 — Length-Prefixed Raw Span `<<N`
-
-A raw span of exactly N characters follows `<<N`. The parser reads N characters verbatim (including newlines, operators, and other special symbols), then expects `>>` as a terminator on its own line.
-
-```
-msg<<42
-this is raw text
-with symbols {}
->>
-```
-
-### E3 — Raw Span Until Delimiter
-
-A raw span delimited by a configurable sentinel string.
-
-```
-desc<<EOF
-free text here
-with "quotes" and {braces}
+description: <<EOF
+free text with "quotes"
+and symbols across lines
 EOF
 ```
 
-## Array Rules
+## Whitespace
 
-### A1 — Append-Only Arrays
-
-Arrays are built by repeating `key+value` lines. Order is defined by line order. There is no separate array syntax.
-
-```
-tags+rust
-tags+cli
-tags+ai
-```
-
-### A2 — Mixed-Type Arrays
-
-Each append line carries its own type marker. Arrays may contain heterogeneous types.
-
-```
-mixed#1
-mixed'hello
-mixed?true
-```
-
-### A3 — Nested Arrays
-
-Append lines may reference nested paths.
-
-```
-matrix.row.0.col.0#1
-matrix.row.0.col.1#2
-matrix.row.1.col.0#3
-matrix.row.1.col.1#4
-```
-
-## Block Rules
-
-### B1 — Named Blocks
-
-A key followed by `(` opens a named block. Everything until the matching `)` belongs to that key.
-
-```
-server(
- host'localhost
- port#8080
-)
-```
-
-### B2 — Nested Blocks
-
-Blocks may be nested arbitrarily.
-
-```
-app(
- db(
-  host'localhost
-  port#5432
- )
- cache(
-  host'localhost
-  port#6379
- )
-)
-```
-
-### B3 — Mixed Blocks and Appends
-
-Blocks and appends may coexist under the same parent.
-
-```
-user(
- name'edward
- roles+admin
- roles+developer
-)
-```
-
-## Whitespace Rules
-
-### W1 — Indentation Inside Blocks
-
-Within a `(`/`)` block, child lines are indented by exactly 1 space. This is rigid and non-negotiable.
-
-```
-app(
- name'prim       (1 space indent)
- version#1       (1 space indent)
-)
-```
-
-### W2 — Indentation in Ultra-Compact Form
-
-In `>` form, each nesting level adds exactly 1 space. No tabs.
-
-```
-app>
- name'prim        (1 space)
- db>
-  host'localhost  (2 spaces)
-  port#5432       (2 spaces)
-```
-
-### W3 — No Significant Whitespace Outside Blocks
-
-Outside of `(`/`)` blocks and `>` indentation, whitespace carries no meaning. Leading/trailing whitespace on lines is ignored.
-
-### W4 — Blank Lines
-
-Blank lines within a block are ignored. They may be used for visual grouping.
-
-## Schema Layer (Reserved)
-
-The following concepts are reserved for a schema/validation layer and not enforced by the base parser:
-
-- Required vs. optional fields
-- Type constraints beyond the marker
-- Repeated field cardinality
-- Enum value sets
-- Reference integrity (`@`)
-- Assertion evaluation (`!`)
+- 2 spaces per indentation level. Must be exact — no tabs, no 3-space or 4-space indents.
+- Blank lines are ignored.
+- Trailing whitespace is trimmed from values.
 
 ## Parser Requirements
 
 1. **Deterministic** — same input always produces same AST
-2. **Line-oriented** — tokenize one line at a time
-3. **No lookahead beyond current line** — except for `(` which requires finding matching `)`
-4. **~200 LOC** — small enough to be easily verifiable
-5. **Streaming-capable** — emit one line's AST node before reading the next (except block entry)
+2. **Line-oriented** — parse one line at a time
+3. **~100 LOC** — small enough to be easily verifiable
+4. **Streaming-capable** — emit nodes before reading full input
 
 ## Error Recovery
 
 1. A malformed line is skipped; the next line is parsed independently.
-2. An unclosed `(` block at EOF treats all remaining lines as children.
-3. An unexpected `)` without a matching `(` is ignored.
-4. An `<<N` raw span that exhausts input before N bytes emits the partial content.
+2. An unclosed block at EOF treats all remaining indented lines as children.
+3. An unclosed raw string emits the partial content.
 
 ## Canonical Example
 
 ```
-app(
- name'prim
- version#1
- description'AI-native serialization format
-
- config(
-  debug?false
-  max_connections#100
- )
-
- database(
-  host'localhost
-  port#5432
-  name'primdb
- )
-
- features+streaming
- features+compact
- features+partial-recovery
-
- authors+edward
- license'Apache-2.0
-)
+app:
+  name: prim
+  version: 1
+  description: "AI-native serialization format"
+  config:
+    debug: false
+    max_connections: 100
+  database:
+    host: localhost
+    port: 5432
+    name: primdb
+  features:
+    - streaming
+    - compact
+    - partial-recovery
+  authors:
+    - edward
+  license: Apache-2.0
 ```

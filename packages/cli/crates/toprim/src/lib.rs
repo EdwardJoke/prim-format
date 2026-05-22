@@ -38,6 +38,26 @@ pub fn json_to_prim(json: &str) -> Result<String, Error> {
     Ok(output)
 }
 
+fn pad(indent: usize) -> String {
+    " ".repeat(indent)
+}
+
+fn needs_quoting(s: &str) -> bool {
+    if s.is_empty() {
+        return true;
+    }
+    s.contains(' ')
+        || s.contains(':')
+        || s.contains('[')
+        || s.contains(']')
+        || s.contains(',')
+        || s.contains('#')
+        || s.contains('%')
+        || s.contains('"')
+        || s.contains('\n')
+        || s.contains('\r')
+}
+
 fn write_value(
     value: &Value,
     key: &str,
@@ -45,27 +65,12 @@ fn write_value(
     output: &mut String,
 ) -> Result<(), Error> {
     match value {
-        Value::Null => {
-            let pad = " ".repeat(indent);
-            writeln!(output, "{pad}{key}_")?;
-        }
-        Value::Bool(b) => {
-            let pad = " ".repeat(indent);
-            writeln!(output, "{pad}{key}?{b}")?;
-        }
-        Value::Number(n) => {
-            let pad = " ".repeat(indent);
-            writeln!(output, "{pad}{key}#{n}")?;
-        }
-        Value::String(s) => {
-            write_string(key, s, indent, output)?;
-        }
-        Value::Array(arr) => {
-            write_array(arr, key, indent, output)?;
-        }
-        Value::Object(map) => {
-            write_object(map, key, indent, output)?;
-        }
+        Value::Null => writeln!(output, "{}{}: null", pad(indent), key)?,
+        Value::Bool(b) => writeln!(output, "{}{}: {}", pad(indent), key, b)?,
+        Value::Number(n) => writeln!(output, "{}{}: {}", pad(indent), key, n)?,
+        Value::String(s) => write_string(key, s, indent, output)?,
+        Value::Array(arr) => write_array(arr, key, indent, output)?,
+        Value::Object(map) => write_object(map, key, indent, output)?,
     }
     Ok(())
 }
@@ -76,15 +81,27 @@ fn write_string(
     indent: usize,
     output: &mut String,
 ) -> Result<(), Error> {
-    let pad = " ".repeat(indent);
-    if value.contains('\'') || value.contains('\n') || value.contains('\r') {
-        writeln!(output, "{pad}{key}<<{}", value.len())?;
-        writeln!(output, "{value}")?;
-        writeln!(output, "{pad}>>")?;
+    let p = pad(indent);
+
+    if value.contains('\n') || value.contains('\r') || value.contains('"') {
+        let delim = unique_delim(value);
+        writeln!(output, "{}{}: <<{}", p, key, delim)?;
+        writeln!(output, "{}", value)?;
+        writeln!(output, "{}", delim)?;
+    } else if needs_quoting(value) {
+        writeln!(output, "{}{}: \"{}\"", p, key, value)?;
     } else {
-        writeln!(output, "{pad}{key}'{value}")?;
+        writeln!(output, "{}{}: {}", p, key, value)?;
     }
     Ok(())
+}
+
+fn unique_delim(content: &str) -> String {
+    let mut d = "EOF".to_string();
+    while content.contains(&d) {
+        d.push('F');
+    }
+    d
 }
 
 fn write_object(
@@ -93,21 +110,19 @@ fn write_object(
     indent: usize,
     output: &mut String,
 ) -> Result<(), Error> {
-    let pad = " ".repeat(indent);
+    let p = pad(indent);
 
     if key.is_empty() {
         for (k, v) in map {
             write_value(v, k, indent, output)?;
         }
     } else if map.is_empty() {
-        writeln!(output, "{pad}{key}(")?;
-        writeln!(output, "{pad})")?;
+        writeln!(output, "{}{}:", p, key)?;
     } else {
-        writeln!(output, "{pad}{key}(")?;
+        writeln!(output, "{}{}:", p, key)?;
         for (k, v) in map {
-            write_value(v, k, indent + 1, output)?;
+            write_value(v, k, indent + 2, output)?;
         }
-        writeln!(output, "{pad})")?;
     }
     Ok(())
 }
@@ -118,34 +133,43 @@ fn write_array(
     indent: usize,
     output: &mut String,
 ) -> Result<(), Error> {
-    let pad = " ".repeat(indent);
+    let p = pad(indent);
 
     if arr.is_empty() {
-        if !key.is_empty() {
-            writeln!(output, "{pad}{key}(")?;
-            writeln!(output, "{pad})")?;
-        }
+        writeln!(output, "{}{}:", p, key)?;
         return Ok(());
     }
 
-    let has_objects = arr.iter().any(|v| v.is_object());
+    let all_scalars = arr
+        .iter()
+        .all(|v| v.is_string() || v.is_number() || v.is_boolean() || v.is_null());
 
-    if has_objects {
+    if all_scalars {
+        let items: Vec<String> = arr.iter().map(scalar_to_prim_str).collect();
+        writeln!(output, "{}{}: [{}]", p, key, items.join(", "))?;
+    } else if arr.iter().any(|v| v.is_object()) {
         for item in arr {
             match item {
-                Value::Object(map) => {
-                    write_object(map, key, indent, output)?;
-                }
+                Value::Object(map) => write_object(map, key, indent, output)?,
                 other => {
                     let val = scalar_to_prim_str(other);
-                    writeln!(output, "{pad}{key}+{val}")?;
+                    writeln!(output, "{}{}: {}", p, key, val)?;
                 }
             }
         }
     } else {
+        writeln!(output, "{}{}:", p, key)?;
         for item in arr {
-            let val = scalar_to_prim_str(item);
-            writeln!(output, "{pad}{key}+{val}")?;
+            match item {
+                Value::Array(inner) => {
+                    let items: Vec<String> = inner.iter().map(scalar_to_prim_str).collect();
+                    writeln!(output, "{}  - [{}]", p, items.join(", "))?;
+                }
+                other => {
+                    let val = scalar_to_prim_str(other);
+                    writeln!(output, "{}  - {}", p, val)?;
+                }
+            }
         }
     }
     Ok(())
@@ -153,10 +177,16 @@ fn write_array(
 
 fn scalar_to_prim_str(value: &Value) -> String {
     match value {
-        Value::Null => "_".to_string(),
-        Value::Bool(b) => format!("?{b}"),
-        Value::Number(n) => format!("#{n}"),
-        Value::String(s) => s.clone(),
+        Value::Null => "null".to_string(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => {
+            if needs_quoting(s) {
+                format!("\"{}\"", s)
+            } else {
+                s.clone()
+            }
+        }
         _ => String::new(),
     }
 }
@@ -169,78 +199,94 @@ mod tests {
     fn simple_object() {
         let json = r#"{"name": "prim", "version": 1}"#;
         let prim = json_to_prim(json).unwrap();
-        assert!(prim.contains("name'prim"));
-        assert!(prim.contains("version#1"));
+        assert!(prim.contains("name: prim"));
+        assert!(prim.contains("version: 1"));
     }
 
     #[test]
     fn nested_object() {
         let json = r#"{"app": {"name": "prim"}}"#;
         let prim = json_to_prim(json).unwrap();
-        assert!(prim.contains("app("));
-        assert!(prim.contains(" name'prim"));
-        assert!(prim.contains(")"));
+        assert!(prim.contains("app:"));
+        assert!(prim.contains("  name: prim"));
     }
 
     #[test]
     fn array_of_primitives() {
         let json = r#"{"tags": ["rust", "cli", "ai"]}"#;
         let prim = json_to_prim(json).unwrap();
-        assert!(prim.contains("tags+rust"));
-        assert!(prim.contains("tags+cli"));
-        assert!(prim.contains("tags+ai"));
+        assert!(prim.contains("tags: [rust, cli, ai]"));
     }
 
     #[test]
     fn boolean_and_null() {
         let json = r#"{"admin": true, "middle": null}"#;
         let prim = json_to_prim(json).unwrap();
-        assert!(prim.contains("admin?true"));
-        assert!(prim.contains("middle_"));
+        assert!(prim.contains("admin: true"));
+        assert!(prim.contains("middle: null"));
     }
 
     #[test]
     fn empty_object() {
         let json = r#"{"empty": {}}"#;
         let prim = json_to_prim(json).unwrap();
-        assert!(prim.contains("empty("));
-        assert!(prim.contains(")"));
+        assert!(prim.contains("empty:"));
     }
 
     #[test]
     fn empty_array() {
         let json = r#"{"items": []}"#;
         let prim = json_to_prim(json).unwrap();
-        assert!(prim.contains("items("));
-        assert!(prim.contains(")"));
+        assert!(prim.contains("items:"));
     }
 
     #[test]
-    fn mixed_block_and_append() {
+    fn mixed_block_and_array() {
         let json = r#"{"user": {"name": "edward", "roles": ["admin", "dev"]}}"#;
         let prim = json_to_prim(json).unwrap();
-        assert!(prim.contains("user("));
-        assert!(prim.contains(" name'edward"));
-        assert!(prim.contains(" roles+admin"));
-        assert!(prim.contains(" roles+dev"));
-        assert!(prim.contains(")"));
+        assert!(prim.contains("user:"));
+        assert!(prim.contains("  name: edward"));
+        assert!(prim.contains("  roles: [admin, dev]"));
     }
 
     #[test]
     fn array_of_objects() {
         let json = r#"{"users": [{"name": "alice"}, {"name": "bob"}]}"#;
         let prim = json_to_prim(json).unwrap();
-        assert!(prim.contains("users("));
-        assert!(prim.contains(" name'alice"));
-        assert!(prim.contains(" name'bob"));
+        assert!(prim.contains("users:"));
+        assert!(prim.contains("  name: alice"));
+        assert!(prim.contains("  name: bob"));
     }
 
     #[test]
     fn number_types() {
         let json = r#"{"int": 42, "float": 3.14, "neg": -5}"#;
         let prim = json_to_prim(json).unwrap();
-        assert!(prim.contains("int#42"));
-        assert!(prim.contains("float#3.14"));
-        assert!(prim.contains("neg#-5"));
+        assert!(prim.contains("int: 42"));
+        assert!(prim.contains("float: 3.14"));
+        assert!(prim.contains("neg: -5"));
+    }
+
+    #[test]
+    fn quoted_string_with_spaces() {
+        let json = r#"{"city": "New York"}"#;
+        let prim = json_to_prim(json).unwrap();
+        assert!(prim.contains("city: \"New York\""));
+    }
+
+    #[test]
+    fn empty_string() {
+        let json = r#"{"name": ""}"#;
+        let prim = json_to_prim(json).unwrap();
+        assert!(prim.contains("name: \"\""));
+    }
+
+    #[test]
+    fn multiline_string() {
+        let json = r#"{"text": "line1\nline2"}"#;
+        let prim = json_to_prim(json).unwrap();
+        assert!(prim.contains("<<EOF"));
+        assert!(prim.contains("line1"));
+        assert!(prim.contains("line2"));
     }
 }
